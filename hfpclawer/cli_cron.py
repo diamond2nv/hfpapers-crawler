@@ -49,12 +49,18 @@ cron:
     # ── ADD YOUR DOMAINS HERE ──
     # Examples:
     # - name: "gsnv"
-    #   query: "cat:physics.ins-det+AND+abs:MFL"
+    #   query: "magnetic flux leakage sensor"
     #   category: "gsnv"
     #
     # - name: "coc"
-    #   query: "cat:physics.optics+AND+abs:optomechanic"
+    #   query: "cavity optomechanics strong coupling"
     #   category: "coc"
+    #
+    # NOTE: `query` must be PLAIN KEYWORDS. ArxivApiSource wraps it as
+    # `search_query=all:<query>`, so arXiv syntaxes do NOT work here:
+    #   "cat:physics.optics"                -> all:cat:physics.optics       (0 hits)
+    #   "kw AND submittedDate:[A TO B]"     -> treated as free text         (no date filter)
+    # Verified 2026-11-26 (0 hits twice; a windowed query still returned 2019 papers).
 
   # After fetch, run audit cron-verify (default: after each run)
   post_verify: true
@@ -305,8 +311,14 @@ def cron_run(json_output: bool = False) -> str:
         return "❌ Config not found. Run 'hfpclawer cron init' first."
 
     cfg = yaml.safe_load(CONFIG_PATH.read_text())
-    domains = cfg.get("cron", {}).get("domains", [])
-    post_verify = cfg.get("cron", {}).get("post_verify", False)
+    cron_cfg = cfg.get("cron", {}) or {}
+    domains = cron_cfg.get("domains", [])
+    post_verify = cron_cfg.get("post_verify", False)
+    # Freshness: relevance-sorted arXiv search returns 2008 papers unless a
+    # submittedDate window is applied (see hfpapers.sources.build_arxiv_query).
+    # cron.window_days = default for every domain; per-domain keys override.
+    default_window = cron_cfg.get("window_days", 0)
+    default_sort = cron_cfg.get("sort", "")
 
     if not domains:
         return "❌ No domains configured in ~/.hfpclawer/config.yaml"
@@ -331,7 +343,12 @@ def cron_run(json_output: bool = False) -> str:
         # ── Search via arXiv API ──
         try:
             source = ArxivApiSource()
-            papers = source.search(query=query, category=category)
+            papers = source.search(
+                query=query,
+                category=category,
+                window_days=domain.get("window_days", default_window),
+                sort_by=domain.get("sort", default_sort) or None,
+            )
         except Exception as exc:
             result.errors.append(f"[{name}] search failed: {exc}")
             continue

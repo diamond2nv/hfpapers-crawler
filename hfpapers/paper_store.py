@@ -51,6 +51,37 @@ logger = logging.getLogger("hfpapers.paper_store")
 ARXIV_ID_RE = re.compile(r"(\d{4}\.\d{4,5})(?:v\d+)?")
 DOI_RE = re.compile(r"10\.\d{4,}/[^\s]+")
 
+
+def canonical_arxiv_id(arxiv_id: str) -> str:
+    """Return a new-style arXiv id without its version suffix (``2610.05622v1`` → ``2610.05622``).
+
+    Version-insensitivity starts here: the same preprint seen at v1 and at v3 is one work, so the
+    store keys it on the bare id.  Anything that is not a new-style id is returned stripped and
+    unchanged — old archive ids (``hep-th/9901001``) are left as supplied.
+    """
+    text = (arxiv_id or "").strip()
+    match = ARXIV_ID_RE.fullmatch(text)
+    return match.group(1) if match else text
+
+
+def year_from_arxiv_id(arxiv_id: str) -> int:
+    """Derive the announcement year from a new-style arXiv id's ``YYMM`` prefix.
+
+    ``2611.13705`` → 2026, ``1405.1913`` → 2014, ``9901001`` (old style) → 0.  The two-digit year
+    follows arXiv's own convention (YY ≤ 90 means 20YY, otherwise 19YY), so this is deterministic
+    and needs no network.  Returns 0 when nothing can be parsed.
+    """
+    text = (arxiv_id or "").strip()
+    match = ARXIV_ID_RE.match(text)
+    if not match:
+        return 0
+    digits = match.group(1)
+    yy, mm = int(digits[:2]), int(digits[2:4])
+    if not 1 <= mm <= 12:
+        return 0
+    return 2000 + yy if yy <= 90 else 1900 + yy
+
+
 # ─── Snowflake ID generator (yitter snowflake drift algorithm)────
 # Source: https://github.com/yitter/IdGenerator
 # Optimized snowflake algorithm — supports time rollback, shorter IDs, higher performance
@@ -567,7 +598,31 @@ class PaperStore:
             return None
 
     def get_paper_by_identifier(self, id_type: str, id_value: str) -> Optional[PaperRecord]:
+        """Find a paper by one identifier value.
+
+        **arXiv ids are version-insensitive.**  The same preprint was filed twice on the live
+        store — once as ``2610.05622v1`` and once as ``2610.05622`` — because an exact match never
+        sees across the version suffix.  For ``id_type='arxiv'`` the query therefore also matches
+        the legacy versioned form (``base + 'v<digits>'``) and prefers the canonical (bare) row
+        when both exist.  DOI and every other id type keep the exact-match behaviour.
+        """
         with self._conn() as conn:
+            if id_type == "arxiv":
+                bare = canonical_arxiv_id(id_value)
+                if bare:
+                    rows = conn.execute(
+                        """
+                        SELECT p.* FROM papers p
+                        JOIN identifiers i ON p.sf_id = i.sf_id
+                        WHERE i.id_type=? AND (i.id_value=? OR i.id_value GLOB ?)
+                        ORDER BY CASE WHEN i.id_value=? THEN 0 ELSE 1 END, p.created_at ASC
+                        """,
+                        (id_type, bare, f"{bare}v[0-9]*", bare),
+                    ).fetchall()
+                    if rows:
+                        return self._row_to_record(rows[0])
+                    return None
+                return None
             row = conn.execute(
                 """
                 SELECT p.* FROM papers p
@@ -845,6 +900,11 @@ class PaperStore:
         ``venue``/``year`` onto the record; ``crossref_attach`` is the store-side version of this rule.
         """
         from hfpapers.invariants import ACCEPTED_UNVERIFIED_TAG, LOW_CONFIDENCE_THRESHOLD
+
+        # arXiv ids are stored canonically, without the version suffix (v0.20.x): a versioned and a
+        # bare form of one preprint used to be two rows, and the store keyed dedup on the string.
+        if id_type == "arxiv":
+            id_value = canonical_arxiv_id(id_value)
 
         if confidence < LOW_CONFIDENCE_THRESHOLD:
             if not (accept_unverified or self.carries_unverified_tag(sf_id)):
@@ -1280,6 +1340,49 @@ class PaperStore:
             if key:
                 groups.setdefault(key, []).append(sf_id)
         return groups
+
+    def year_backfill_candidates(self) -> list[dict]:
+        """Every row whose stored ``year`` is 0, with the year its arXiv id implies.
+
+        Read-only — the caller decides whether to write.  Each item is
+        ``{sf_id, source, title, arxiv_id, year}``; ``year`` is 0 when the row carries no arXiv
+        identifier or the identifier is not parseable, which is the count the operator needs to see
+        (those rows need Crossref or a human, not this command).  A row with several arXiv
+        identifiers is reported once, under the first one that yields a year.
+        """
+        with self._lock, self._conn() as conn:
+            papers = conn.execute(
+                "SELECT sf_id, COALESCE(source,'') AS source, COALESCE(title,'') AS title "
+                "FROM papers WHERE COALESCE(year,0)=0 ORDER BY sf_id"
+            ).fetchall()
+            ids = conn.execute(
+                "SELECT sf_id, id_value FROM identifiers WHERE id_type='arxiv' ORDER BY id"
+            ).fetchall()
+        by_record: dict[int, list[str]] = {}
+        for sf_id, value in ids:
+            by_record.setdefault(int(sf_id), []).append(value)
+
+        out: list[dict] = []
+        for row in papers:
+            sf_id = int(row["sf_id"])
+            arxiv_id, year = "", 0
+            for value in by_record.get(sf_id, []):
+                derived = year_from_arxiv_id(value)
+                if derived:
+                    arxiv_id, year = canonical_arxiv_id(value), derived
+                    break
+            if not arxiv_id and by_record.get(sf_id):
+                arxiv_id = by_record[sf_id][0]
+            out.append(
+                {
+                    "sf_id": sf_id,
+                    "source": row["source"],
+                    "title": row["title"],
+                    "arxiv_id": arxiv_id,
+                    "year": year,
+                }
+            )
+        return out
 
     def get_identifiers(self, sf_id: int) -> list[PaperIdentifier]:
         with self._conn() as conn:
@@ -1988,6 +2091,7 @@ def ensure_paper(
     imported_via: str = "",
     accept_unverified: bool = False,
     verify_doi: bool = True,
+    year: int = 0,
 ) -> tuple[int, bool]:
     """Ensure paper exists, returns (sf_id, is_new).
 
@@ -1997,12 +2101,36 @@ def ensure_paper(
 
     When imported_via is set, records it for audit trail.
 
+    ``year`` is optional and usually unnecessary: when it is 0 it is derived from the arXiv id
+    (``YYMM`` prefix) on creation, and filled into an existing row whose stored year is still 0.
+    That closes a silent hole — every non-arXiv-API entry point (cli, cron, orcid, import) wrote
+    ``year=0`` because nothing set the field, and with ``skip_crossref=True`` nothing ever would.
+
+    A call that carries neither an identifier (arXiv id or DOI) nor a title is refused with
+    ``ValueError`` instead of creating an empty shell row: such a record cannot be found again,
+    deduplicated, or enriched, so it is only ever noise in the store.
+
     ``accept_unverified=True`` admits a sub-threshold Crossref candidate on purpose — the same
     acceptance the record-level ``accepted-unverified`` tag grants (v0.19.7).  Without either, a
     sub-threshold candidate is refused, recorded, and leaves ``venue``/``year`` untouched.
     """
     store = get_store()
     existing = None
+
+    # Derive the year up front: explicit argument first, then the arXiv id.  0 means "unknown".
+    resolved_year = int(year or 0)
+    if not resolved_year and arxiv_id:
+        resolved_year = year_from_arxiv_id(arxiv_id)
+
+    if not arxiv_id and not doi and not (title or "").strip():
+        logger.warning(
+            "[STORE] refused identifier-less and title-less record (source=%r, imported_via=%r)",
+            source, imported_via,
+        )
+        raise ValueError(
+            "ensure_paper refused: arxiv_id, doi and title are all empty — "
+            "an identifier-less, title-less record cannot be deduplicated or enriched"
+        )
 
     # Try lookup by arxiv_id first
     if arxiv_id:
@@ -2031,6 +2159,9 @@ def ensure_paper(
         if relevance > existing.relevance:
             existing.relevance = relevance
             changed = True
+        if resolved_year and not existing.year:
+            existing.year = resolved_year
+            changed = True
         if changed:
             store.upsert_paper(existing)
         return existing.sf_id, False
@@ -2057,6 +2188,7 @@ def ensure_paper(
     record = PaperRecord(
         title=title[:500],
         abstract=abstract[:2000],
+        year=resolved_year,
         source=source or "unknown",
         venue=venue,
         relevance=relevance,

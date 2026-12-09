@@ -55,9 +55,18 @@ hfpclawer full
 
 # Multi-source search (config-driven): the enabled sources come from search.enabled
 hfpclawer search
-hfpclawer source-list                              # which adapters exist
-hfpclawer source-search europepmc "CRISPR screen"  # query one adapter directly
+
+# Two different registries — do not confuse them (see docs/spec/platform-coverage-2026-12-08.md):
+hfpclawer source-list          # INGEST adapters only (today: gh_ingest)
+hfpclawer source-search gh_ingest "hfpapers-crawler"   # query an INGEST adapter
 ```
+
+> **Search sources are not listed by `source-list`.** The search adapters (`hf_cli`, `openreview`,
+> `pwc_api`, `arxiv_api`, `europepmc`, `biorxiv`, `medrxiv`) live in
+> `hfpapers/sources.py::SOURCE_CLASSES` and are driven by `search.enabled`; the ingest adapters
+> (`gh_ingest`) live in `hfpapers/source_adapters::SOURCE_REGISTRY` and are what `source-*` commands
+> touch. A `search-source-list` command does not exist yet — see the coverage spec, gap **G4**.
+
 
 ### Biomedical sources (v0.18+)
 

@@ -69,6 +69,12 @@ hfpclawer full
 hfpclawer crawl
 ```
 
+> **`source-list` 列的不是检索源。** `hfpclawer source-list` / `source-search` 走的是**摄取适配器**
+> 注册表（`hfpapers/source_adapters::SOURCE_REGISTRY`，目前只有 `gh_ingest`）；检索适配器
+> （`hf_cli` `openreview` `pwc_api` `arxiv_api` `europepmc` `biorxiv` `medrxiv`）在
+> `hfpapers/sources.py::SOURCE_CLASSES` 里，由 `search.enabled` 驱动。覆盖度与缺口见
+> [平台覆盖规格](../spec/platform-coverage-2026-12-08.md)（缺口 G4：尚无 `search-source-list` 命令）。
+
 ### 生物医学数据源（v0.18+）
 
 Europe PMC、bioRxiv 与 medRxiv 已注册为适配器。**注册不等于启用** —— 需要把名字加入

@@ -34,6 +34,7 @@ Details: [`README.md`](../README.md) · [`docs/ROADMAP.md`](ROADMAP.md)
 - **Public config is publishable** — the tracked `config.yaml` contains structure and placeholders only; real names, ORCIDs and query lists live in the gitignored `config.local.yaml`, deep-merged over it (`search.biomed_queries: []` is the declared slot).
 - **Registration is not enablement** — an adapter runs only when its key is in `search.enabled`; adding a source can never change existing behaviour.
 - **Field shapes verified before implementation** — Europe PMC needs `resultType=core` or abstracts arrive empty; bioRxiv/medRxiv expose a date-range API only, so keyword filtering happens at ingest.
+- **Coverage is measured against a named target** — the four servers the NIH named as eligible for its 2026-12 preprint proposal (arXiv, bioRxiv, medRxiv, Research Square) are used as the coverage spec: see [`spec/platform-coverage-2026-12-08.md`](spec/platform-coverage-2026-12-08.md) for the plan-vs-actual matrix and the open gaps (Research Square has no adapter; `source-*` commands name a different registry).
 - **Shared retry policy** — all sources call through `PaperSource._get()`, honouring `anti_crawl.max_retries` / `retry_http_codes` / `retry_delay_base`; one transient 503 no longer drops a batch.
 
 Details: [`docs/ARCHITECTURE.md`](ARCHITECTURE.md) · [`DEPLOY.md`](../DEPLOY.md)

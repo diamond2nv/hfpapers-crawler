@@ -8,6 +8,90 @@
 > Nothing is lost by rotation — every past state of `docs/CHANGELOG.md` is also preserved in git
 > (`git log -- docs/CHANGELOG.md`).
 
+## Public line — sanitized recuts
+
+The public repo (`github` / `mirror`) is not a push mirror of `main`: its history was rewritten for
+release, and it is versioned on its own sequence (`0.17.x`) independently of the development line
+(`0.18.x`). Tags `v0.17.0`, `v0.17.1` and `v0.17.2` point at **public-line** commits, which is why
+the development line's own `v0.17.0` / `v0.17.1` release commits are untagged. Only the three
+public cuts are listed here; their functional content is covered by the development-line entries.
+
+### [2026-09-23] feat | v0.19.8 — title → arXiv ID reverse lookup; `-k source` kind fix
+
+`hfpapers/arxiv_lookup.py` + `hfpclawer lookup-id|lookup-ids`: a paced, reason-carrying path from a
+title to an arXiv ID. Encapsulates four measured quirks — HTTPS-only (plain HTTP = 0-byte body),
+burst throttling (≥40 calls → 0-byte; `Pacing` keeps ≥3s + escalating backoff), `quote()` mangling
+`+`→`%2B`, and a **client fingerprint** (same URL: 406 for `urllib`, 200 for `requests`) so
+`_http_get` tries `requests` first. Acceptance = equality → containment (≥3 words) → ratio ≥ 0.60,
+because the closest title can be a *different* paper. Reasons: `exact|prefix|ratio|below-threshold|
+no-candidate|blocked` (see `docs/ARXIV_LOOKUP.md`).
+
+Also fixes the streamed/sink payload check: `/src/` may return the rendered PDF, and the sink branch
+only sampled the tail for NUL bytes, so `fetch <id> -k source` reported success on a 5.2MB PDF
+(measured). The head is now checked and every rejection states its reason in `error`.
+
+### [2026-09-17] release | v0.19.0 — public snapshot, version-aligned with PyPI
+
+- The public repository now carries the **same version numbers as PyPI** (policy change, rule 10 of
+  `AGENTS.md`): PyPI accepts only `0.x.0` with an odd `x` for this project, so the public line uses
+  those numbers too and the old `0.17.x` sequence is retired.
+- Cut from the `v0.19.0` tag itself, so this commit's tree **is** the published 0.19.0 content
+  (modulo sanitization), not a later development tip. Every version on PyPI — 0.5.0, 0.15.0, 0.17.0,
+  0.19.0 — now has a same-named tag here.
+- Tag SHAs differ per remote by construction: `v0.19.0` here is this sanitized snapshot, on the
+  private mirror it is the development commit. The tag *name* is the shared identity; history is
+  appended to, never force-pushed.
+- Content carried: biomedical sources (Europe PMC / bioRxiv / medRxiv), the verification state
+  machine, first-party recommendation signals, the `config.local.yaml` overlay, install-safe state
+  paths (user directories instead of `site-packages`), the changelog coverage/window gates, the
+  doc-surface audit, the deterministic-by-default test suite, and the dependency tiering
+  (`nlp`/`zotero` extras + generated locks).
+
+### [2026-09-21] maintenance | public line — drop the stale requirement lists (no version stamp)
+
+- **M** public line `requirements/` — `requirements_all_0.1.3.txt`, `requirements_core.txt` and
+  `requirements_dev.txt` deleted from the public tree. The sanitized recut copies the *content* of
+  differing paths and never mirrors deletions, so the development line's 2026-09-17 removal never
+  reached the public line: the 188-line **v0.1.3** freeze was the sole source of **all 55 open
+  Dependabot advisories** (aiohttp / cryptography / mcp / scrapy / starlette / transformers / …).
+  Open advisories: **55 → 0**. `env.template` (renamed to `.env.template` on the development line)
+  went the same way. `recut-public.py` now **refuses a cut** when the public tree carries files the
+  development line dropped (gate 3b + `tests/test_recut_public.py`).
+- **A** Exo-suite cross-links — `README.md` / `docs/cn/README.zh-CN.md` (suite block, uv-first
+  install, "light start, add heavy extras later", the `uvx`-reuses-an-old-tool-env trap) and the 10
+  published ClawHub skills (entry skill `exo-suite-linkage`; `uvx` versions pinned for rug-pull
+  hygiene; top-level `tags:` added where missing). No version stamp: a public cut carries the
+  version of its own release.
+- **note — a version stamp was retracted here (2026-09-21).** This entry was first written as a
+  `v0.21.0` public cut. That cut was taken from the development *tip* (`0.19.7`) instead of from the
+  development line's own `v0.21.0` tag, so it stamped unreleased 0.19-line content with a version the
+  development line has not reached. The GitHub tag `v0.21.0` was deleted and the public tree was
+  pinned back to `0.19.0`; the numbering stays with PyPI and with the development line's release
+  tags (`0.x.0`, odd `x`). The rule is now enforced by the tool: `--version X` requires the
+  development tag `vX`, and the cut defaults to that tag as its source ref.
+
+### [2026-09-11] fix | v0.17.2 — remove real ORCIDs and third-party names from tracked files
+
+- **M** `config.yaml`, `hfpapers/graph/**`, `hfpclawer/graph_cli.py` — de-identification recut of the
+  public surface: real ORCIDs and researcher names replaced with the ORCID spec placeholder
+  `0000-0002-1825-0097`. Equivalent to the development line's sanitization work.
+- **note** — the public line's *history* still contains the earlier ORCIDs; the decision was not to
+  rewrite it (force-push / filter-repo was explicitly declined), so the gate protects the future.
+
+### [2026-09-11] fix | v0.17.1 — preserve the query string in the HTTP/3 `:path` pseudo-header
+
+- **M** `hfpapers/arxiv_transport.py::_h3_path()` — same fix as the development line's `v0.17.1`;
+  `urlsplit()` puts the query in `parts.query`, and building `:path` from `parts.path` alone dropped
+  it, so parameterised endpoints failed at the server (`/oai?verb=` → `badVerb`, `/api/query?` → 400)
+  instead of failing the transport. Payload endpoints carry no query, which hid the bug.
+- **M** `docs/CHANGELOG.md`, `.env.template` — de-identification of the v0.16.14 entry and the env
+  template (machine codenames → "LAN peer").
+
+### [2026-09-05] feat | v0.17.0 — public release cut of the transport-layer work
+
+- Public cut of the development line's `v0.17.0` (transport documentation for the QUIC fallback
+  ladder, bounded-memory streaming, `.part` lifecycle, sha256 audit anchor, `fetch` CLI).
+
 ## [2026-10-05] fix | v0.19.13 — a Crossref title search may not return a stranger
 
 > Crossref's `/works?query=<title>` is a fuzzy search: it matches on shared words, so its top hit for

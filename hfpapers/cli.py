@@ -1357,7 +1357,7 @@ def _dedup_member(store_obj, sf_id: int, evidence: dict[int, tuple[bool | None, 
 def store(
     action: str = typer.Argument(
         "stats",
-        help="stats | types | classify | set-type | invariants | events | snapshot | dedup | ensure | search | export | verify | ids | status | conflicts | suspect | clear-suspect",
+        help="stats | types | classify | set-type | invariants | events | snapshot | dedup | ensure | search | export | verify | ids | status | conflicts | suspect | clear-suspect | backfill-year",
     ),
     arg: str = typer.Argument("", help="Argument: keyword(for search) / format(for export) / item type(for set-type)"),
     arxiv_id: str = typer.Option("", "--aid", "-a", help="arXiv ID"),
@@ -1387,6 +1387,10 @@ def store(
     accept_unverified: bool = typer.Option(
         False, "--accept-unverified",
         help="ensure: accept a sub-threshold Crossref DOI deliberately (tags the record accepted-unverified)",
+    ),
+    dry_run: bool = typer.Option(
+        False, "--dry-run",
+        help="backfill-year: report only, write nothing (the default is to apply)",
     ),
 ):
     """Paper store management (SQLite + Snowflake ID + Crossref)"""
@@ -1797,6 +1801,52 @@ def store(
             raise typer.Exit(1)
         store_obj.clear_suspect(paper.sf_id)
         console.print(f"[green]✅ {arxiv_id} suspect flag cleared (audit_level unchanged)[/green]")
+
+    elif action == "backfill-year":
+        rows = store_obj.year_backfill_candidates()
+        if not rows:
+            console.print("[green]✅ Nothing to backfill[/green] (no row has year=0)")
+            return
+        by_source: dict[str, dict[str, int]] = {}
+        for row in rows:
+            bucket = by_source.setdefault(row["source"] or "unknown", {"rows": 0, "derivable": 0})
+            bucket["rows"] += 1
+            if row["year"]:
+                bucket["derivable"] += 1
+        derivable = sum(1 for r in rows if r["year"])
+        table = Table(title=f"📅  year backfill — {len(rows)} row(s) with year=0"
+                            f"{' (dry run)' if dry_run else ''}")
+        table.add_column("source", style="cyan")
+        table.add_column("rows", justify="right")
+        table.add_column("derivable from arXiv id", justify="right", style="green")
+        table.add_column("no derivable year", justify="right", style="yellow")
+        for src, c in sorted(by_source.items(), key=lambda kv: -kv[1]["rows"]):
+            table.add_row(str(src), str(c["rows"]), str(c["derivable"]), str(c["rows"] - c["derivable"]))
+        console.print(table)
+        console.print(
+            f"total={len(rows)}  derivable={derivable}  "
+            f"needs-crossref-or-human={len(rows) - derivable}  "
+            f"rule=year_from_arxiv_id(id_value)"
+        )
+        if dry_run:
+            console.print(
+                "[yellow]dry run[/yellow] — nothing written. Re-run without --dry-run to persist."
+            )
+            return
+        written = 0
+        for row in rows:
+            if not row["year"]:
+                continue
+            store_obj.update_paper(row["sf_id"], year=int(row["year"]))
+            store_obj.log_event(
+                row["sf_id"],
+                "year_backfilled",
+                {"year": int(row["year"]), "arxiv_id": row["arxiv_id"], "rule": "arxiv-yymm"},
+                actor="store.backfill-year",
+                reason="stored year was 0; derived deterministically from the arXiv identifier",
+            )
+            written += 1
+        console.print(f"✅ backfilled year on {written} record(s); {len(rows) - written} left at 0")
 
     else:
         console.print(f"[red]❌ Unknown action: {action}[/red]")

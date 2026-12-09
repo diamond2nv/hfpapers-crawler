@@ -16,6 +16,7 @@ import time
 from abc import ABC, abstractmethod
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from datetime import datetime, timedelta, timezone
 
 import requests
 
@@ -24,6 +25,59 @@ from hfpapers.config import get as cfg_get
 logger = logging.getLogger("hfpapers.sources")
 
 ARXIV_ID_RE = re.compile(r"(\d{4}\.\d{4,5})(?:v\d+)?")
+
+# arXiv boolean queries start with a field prefix; anything else is keywords.
+_ARXIV_FIELD_RE = re.compile(
+    r"^\s*(all|ti|abs|au|co|jr|cat|rn|id|submittedDate|lastUpdatedDate)\s*:", re.IGNORECASE
+)
+_ARXIV_DATE_FMT = "%Y%m%d%H%M"
+
+
+def build_arxiv_query(query: str, window_days: int = 0, now=None) -> str:
+    """Compose the ``search_query`` value for the arXiv API.
+
+    Three cases, all deterministic (unit-tested in tests/test_arxiv_query.py):
+
+    1. **Plain keywords** → ``all:<query>`` (legacy behaviour; ``cat:``/``AND``
+       inside a keyword query matches nothing because of this prefix).
+    2. **Raw field query** (``cat:physics.plasm-ph``, ``ti:"..." AND ...``) →
+       passed through unchanged, so operators finally mean what they say.
+    3. **``window_days > 0``** → ``(<query>) AND submittedDate:[<start> TO <end>]``
+       in UTC, with 12-digit timestamps. Both details are load-bearing
+       (measured 2026-11-26 against the live API, ``sortBy=submittedDate``
+       ascending, window start 2026-10-12):
+
+       | search_query                                    | oldest hit |
+       |-------------------------------------------------|------------|
+       | ``all:neural operator pde AND submittedDate:[20261012 TO 20261226]``   | 1989-11-17 (clause silently dropped) |
+       | ``all:neural operator pde AND submittedDate:[202610120000 TO …]``      | 1989-11-17 (still dropped) |
+       | ``(all:neural operator pde) AND submittedDate:[202610120000 TO …]``    | **2026-10-12** ✅ |
+
+       Without the parentheses the implicit space-AND swallows the date clause,
+       which is why a window written inside the query string never worked.
+       Without a window, a relevance-sorted catch returns papers from 2008.
+    """
+    q = (query or "").strip()
+    if not q:
+        return ""
+    is_raw = q.startswith("(") or bool(_ARXIV_FIELD_RE.match(q))
+    base = q if is_raw else f"all:{q}"
+    try:
+        days = int(window_days or 0)
+    except (TypeError, ValueError):
+        days = 0
+    if days <= 0 or "submittedDate" in base:
+        return base
+    end = now or datetime.now(timezone.utc)
+    if end.tzinfo is None:
+        end = end.replace(tzinfo=timezone.utc)
+    start = end - timedelta(days=days)
+    if not (base.startswith("(") and base.endswith(")")):
+        base = f"({base})"
+    return (
+        f"{base} AND submittedDate:["
+        f"{start.strftime(_ARXIV_DATE_FMT)} TO {end.strftime(_ARXIV_DATE_FMT)}]"
+    )
 
 # ════════════════════════════════════════════
 # Unified Paper Data Model
@@ -377,18 +431,44 @@ class ArxivApiSource(PaperSource):
         return "arxiv_api"
     BASE = "http://export.arxiv.org/api/query"
 
-    def search(self, query: str, category: str = "") -> list[SourcePaper]:
+    def search(
+        self,
+        query: str,
+        category: str = "",
+        window_days: int | None = None,
+        sort_by: str | None = None,
+    ) -> list[SourcePaper]:
+        """arXiv API search.
+
+        ``query`` is plain keywords (wrapped as ``all:<query>``) OR a raw arXiv
+        boolean query that already carries a field prefix (``cat:``, ``ti:``,
+        ``submittedDate:`` …) — those are passed through unchanged.
+
+        ``window_days`` > 0 appends ``AND submittedDate:[start TO end]`` (UTC),
+        which is the only way to keep a periodic catch fresh: relevance sort
+        alone happily returns papers from 2008. ``None`` falls back to
+        ``sources.arxiv.window_days`` in config (default 0 = off).
+        """
         results: list[SourcePaper] = []
         max_results = cfg_get("sources.arxiv.max_results", 30)
+        if window_days is None:
+            try:
+                window_days = int(cfg_get("sources.arxiv.window_days", 0) or 0)
+            except (TypeError, ValueError):
+                window_days = 0
+        sort_by = sort_by or str(cfg_get("sources.arxiv.sort", "") or "relevance")
+        search_query = build_arxiv_query(query, window_days)
+        if not search_query:
+            return results
         try:
             from bs4 import BeautifulSoup
 
             resp = self._get(
                 self.BASE,
                 params={
-                    "search_query": f"all:{query}",
+                    "search_query": search_query,
                     "max_results": max_results,
-                    "sortBy": "relevance",
+                    "sortBy": sort_by,
                     "sortOrder": "descending",
                 },
                 timeout=30,

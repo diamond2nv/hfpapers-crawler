@@ -1,6 +1,79 @@
 # CHANGELOG
 
-<!-- changelog-window rule="bytes<=24576" kept=7 of=7 bytes=23155 rotated=2026-10-26 -->
+<!-- changelog-window rule="bytes<=24576" kept=9 of=9 bytes=22277 rotated=2026-12-09 -->
+
+## [2026-12-09] fix | v0.20.5 — the window header tells the truth again
+
+`scripts/release.sh` refreshes the window comment at step 0a and then commits **only**
+`pyproject.toml`, so the refreshed header was left uncommitted by the v0.20.4 cut: the tag
+carried `bytes=18955 kept=7` while the file was 21,602 B with 8 entries. A stale number in the
+header is worse than no number — it is the exact failure the refresh exists to prevent.
+
+* This release is that one-line fix plus the header refresh, so the tagged tree and the public
+  snapshot both agree with `wc -c`. No behaviour changes.
+
+Verified: `python3 scripts/changelog_rotate.py --check` green after the refresh.
+
+## [2026-12-08] docs | v0.20.4 — coverage is now measured against a named target, not a feeling
+
+`docs/spec/platform-coverage-2026-12-08.md` (+ `docs/cn/` mirror) writes down what the four
+preprint servers named by the NIH's 2026-12 proposal (arXiv, bioRxiv, medRxiv, Research Square)
+actually map to in this repository. Writing it found three things that were true and undocumented.
+
+* **Two registries, one confusing name.** Search adapters live in `hfpapers/sources.py:663`
+  (`SOURCE_CLASSES`, seven keys) and are driven by `search.enabled`; ingest adapters live in
+  `hfpapers/source_adapters/__init__.py:102` (`SOURCE_REGISTRY`, today `gh_ingest` only) and are
+  what `source-list` / `source-fetch` / `source-ingest` / `source-search` touch. Measured:
+  `hfpclawer source-list` prints `gh_ingest` alone, and `hfpclawer source-search europepmc "…"`
+  fails with `Unknown source 'europepmc'` — while `docs/USAGE.md` printed exactly that example.
+  The example is replaced and both `USAGE.md` files now state the split.
+* **Coverage today is 1 of 4 full, 2 partial, 1 absent** — arXiv (`arxiv_api` + local FTS5) is
+  enabled; `biorxiv` / `medrxiv` are registered but stay disabled in the tracked `config.yaml`
+  and expose a **date-range API only** (no keyword search, as their docstring says); Research
+  Square has no adapter at all. Keyword access to biomedical *preprints* therefore runs through
+  Europe PMC, which covers preprints behind the same REST search.
+* **Research Square is reachable, and this is recorded before anyone builds on it.**
+  `GET https://www.researchsquare.com/api/search?q=<kw>` returns JSON (`result.data[]` with
+  `article_identity`, `title`, `authors`, `posted_at`, `doi_version`, `status`, `url`, plus
+  `limit`/`offset`/`total`). The DOI is not in the payload but is constructible from the article
+  page's `citation_doi`: `10.21203/rs.3.rs-<id>/v<ver>` (verified on one sample). Two caveats are
+  written into the spec: that DOI was **not yet in Crossref** at probe time (404 while the page
+  was live), and the endpoint is **undocumented** (`api.researchsquare.com` does not resolve), so
+  it must degrade to `[]` + warning and record its endpoint in provenance.
+
+The spec closes with gaps **G1–G5** and a mechanical acceptance criterion each (G1 before G2 —
+adding an adapter on top of a confusing registry makes the confusion worse). `docs/FEATURES.md`
+§4 points at the spec so the coverage claim has one home.
+
+Verified: `python3 scripts/doc_audit.py` → TOTAL findings 0 (C1–C7); `pytest tests/test_gates.py`
+52 passed; `pytest tests/test_sanitization.py tests/test_paths.py` 14 passed.
+
+## [2026-11-26] fix | v0.20.3 — an arXiv catch that can finally ask "what is new?"
+
+`ArxivApiSource.search` hard-coded `search_query=f"all:{query}"` and `sortBy=relevance`. Two
+consequences, both measured on a real weekly catch: a `cat:`/boolean query silently matched
+**nothing** (`all:cat:physics.plasm-ph` → 0 hits), and a relevance-sorted catch returned papers
+from **2008** — 449 imports of which only 94 were from the current year.
+
+* `build_arxiv_query(query, window_days, now)` (pure, unit-tested) composes the query in three
+  cases: plain keywords keep the legacy `all:` prefix; a field/boolean/parenthesised query is
+  passed through unchanged, so `cat:` and operators finally mean what they say; and
+  `window_days > 0` appends `(<query>) AND submittedDate:[start TO end]` in UTC.
+* **The parentheses are load-bearing.** Measured against the live API with
+  `sortBy=submittedDate` ascending and a 2026-10-12 window start: without them the earliest hit
+  is **1989-11-17** (arXiv silently drops the clause), with them it is exactly 2026-10-12.
+* `ArxivApiSource.search` gains `window_days=` / `sort_by=` (defaults fall back to
+  `sources.arxiv.window_days` / `sources.arxiv.sort`, both off ⇒ legacy behaviour untouched for
+  the multi-source dispatcher). `cron` accepts `cron.window_days` / `cron.sort` plus per-domain
+  overrides, and its config template no longer teaches the `cat:` form that returns zero rows.
+* `tests/test_arxiv_query.py` — 11 cases, no network: legacy prefix, passthrough of field and
+  boolean queries, of parenthesised queries, the window arithmetic, a caller-pinned window that
+  must not be doubled, naive `now` coerced to UTC, and a malformed `window_days` degrading to off.
+
+Measured after the change (7 clusters, 45-day window, `submittedDate`): 202 new rows, year
+distribution **2026 only**; re-running the same window is idempotent (6 new / 204 updated / 29 s).
+Verified: `pytest tests/test_arxiv_query.py tests/test_config.py tests/test_cron_round.py` 73
+passed, ruff clean.
 
 ## [2026-10-26] feat | v0.20.2 — `scripts/` gets a registry, and the registry is a gate
 
@@ -261,87 +334,3 @@ in both form directions, the duplicate-form audit, and the regression predicate.
 > subjects, `git diff --stat <previous>..<tag>` and spot-checks against the code, because those
 > releases captured no notes (17 of the 18 tags carried no message at all). Treat their wording as
 > reconstructed narrative, and the code as the authority.
-
-## Public line — sanitized recuts
-
-The public repo (`github` / `mirror`) is not a push mirror of `main`: its history was rewritten for
-release, and it is versioned on its own sequence (`0.17.x`) independently of the development line
-(`0.18.x`). Tags `v0.17.0`, `v0.17.1` and `v0.17.2` point at **public-line** commits, which is why
-the development line's own `v0.17.0` / `v0.17.1` release commits are untagged. Only the three
-public cuts are listed here; their functional content is covered by the development-line entries.
-
-### [2026-09-23] feat | v0.19.8 — title → arXiv ID reverse lookup; `-k source` kind fix
-
-`hfpapers/arxiv_lookup.py` + `hfpclawer lookup-id|lookup-ids`: a paced, reason-carrying path from a
-title to an arXiv ID. Encapsulates four measured quirks — HTTPS-only (plain HTTP = 0-byte body),
-burst throttling (≥40 calls → 0-byte; `Pacing` keeps ≥3s + escalating backoff), `quote()` mangling
-`+`→`%2B`, and a **client fingerprint** (same URL: 406 for `urllib`, 200 for `requests`) so
-`_http_get` tries `requests` first. Acceptance = equality → containment (≥3 words) → ratio ≥ 0.60,
-because the closest title can be a *different* paper. Reasons: `exact|prefix|ratio|below-threshold|
-no-candidate|blocked` (see `docs/ARXIV_LOOKUP.md`).
-
-Also fixes the streamed/sink payload check: `/src/` may return the rendered PDF, and the sink branch
-only sampled the tail for NUL bytes, so `fetch <id> -k source` reported success on a 5.2MB PDF
-(measured). The head is now checked and every rejection states its reason in `error`.
-
-### [2026-09-17] release | v0.19.0 — public snapshot, version-aligned with PyPI
-
-- The public repository now carries the **same version numbers as PyPI** (policy change, rule 10 of
-  `AGENTS.md`): PyPI accepts only `0.x.0` with an odd `x` for this project, so the public line uses
-  those numbers too and the old `0.17.x` sequence is retired.
-- Cut from the `v0.19.0` tag itself, so this commit's tree **is** the published 0.19.0 content
-  (modulo sanitization), not a later development tip. Every version on PyPI — 0.5.0, 0.15.0, 0.17.0,
-  0.19.0 — now has a same-named tag here.
-- Tag SHAs differ per remote by construction: `v0.19.0` here is this sanitized snapshot, on the
-  private mirror it is the development commit. The tag *name* is the shared identity; history is
-  appended to, never force-pushed.
-- Content carried: biomedical sources (Europe PMC / bioRxiv / medRxiv), the verification state
-  machine, first-party recommendation signals, the `config.local.yaml` overlay, install-safe state
-  paths (user directories instead of `site-packages`), the changelog coverage/window gates, the
-  doc-surface audit, the deterministic-by-default test suite, and the dependency tiering
-  (`nlp`/`zotero` extras + generated locks).
-
-### [2026-09-21] maintenance | public line — drop the stale requirement lists (no version stamp)
-
-- **M** public line `requirements/` — `requirements_all_0.1.3.txt`, `requirements_core.txt` and
-  `requirements_dev.txt` deleted from the public tree. The sanitized recut copies the *content* of
-  differing paths and never mirrors deletions, so the development line's 2026-09-17 removal never
-  reached the public line: the 188-line **v0.1.3** freeze was the sole source of **all 55 open
-  Dependabot advisories** (aiohttp / cryptography / mcp / scrapy / starlette / transformers / …).
-  Open advisories: **55 → 0**. `env.template` (renamed to `.env.template` on the development line)
-  went the same way. `recut-public.py` now **refuses a cut** when the public tree carries files the
-  development line dropped (gate 3b + `tests/test_recut_public.py`).
-- **A** Exo-suite cross-links — `README.md` / `docs/cn/README.zh-CN.md` (suite block, uv-first
-  install, "light start, add heavy extras later", the `uvx`-reuses-an-old-tool-env trap) and the 10
-  published ClawHub skills (entry skill `exo-suite-linkage`; `uvx` versions pinned for rug-pull
-  hygiene; top-level `tags:` added where missing). No version stamp: a public cut carries the
-  version of its own release.
-- **note — a version stamp was retracted here (2026-09-21).** This entry was first written as a
-  `v0.21.0` public cut. That cut was taken from the development *tip* (`0.19.7`) instead of from the
-  development line's own `v0.21.0` tag, so it stamped unreleased 0.19-line content with a version the
-  development line has not reached. The GitHub tag `v0.21.0` was deleted and the public tree was
-  pinned back to `0.19.0`; the numbering stays with PyPI and with the development line's release
-  tags (`0.x.0`, odd `x`). The rule is now enforced by the tool: `--version X` requires the
-  development tag `vX`, and the cut defaults to that tag as its source ref.
-
-### [2026-09-11] fix | v0.17.2 — remove real ORCIDs and third-party names from tracked files
-
-- **M** `config.yaml`, `hfpapers/graph/**`, `hfpclawer/graph_cli.py` — de-identification recut of the
-  public surface: real ORCIDs and researcher names replaced with the ORCID spec placeholder
-  `0000-0002-1825-0097`. Equivalent to the development line's sanitization work.
-- **note** — the public line's *history* still contains the earlier ORCIDs; the decision was not to
-  rewrite it (force-push / filter-repo was explicitly declined), so the gate protects the future.
-
-### [2026-09-11] fix | v0.17.1 — preserve the query string in the HTTP/3 `:path` pseudo-header
-
-- **M** `hfpapers/arxiv_transport.py::_h3_path()` — same fix as the development line's `v0.17.1`;
-  `urlsplit()` puts the query in `parts.query`, and building `:path` from `parts.path` alone dropped
-  it, so parameterised endpoints failed at the server (`/oai?verb=` → `badVerb`, `/api/query?` → 400)
-  instead of failing the transport. Payload endpoints carry no query, which hid the bug.
-- **M** `docs/CHANGELOG.md`, `.env.template` — de-identification of the v0.16.14 entry and the env
-  template (machine codenames → "LAN peer").
-
-### [2026-09-05] feat | v0.17.0 — public release cut of the transport-layer work
-
-- Public cut of the development line's `v0.17.0` (transport documentation for the QUIC fallback
-  ladder, bounded-memory streaming, `.part` lifecycle, sha256 audit anchor, `fetch` CLI).
